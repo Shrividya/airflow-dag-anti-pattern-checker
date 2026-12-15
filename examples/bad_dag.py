@@ -3,8 +3,8 @@ import pandas as pd                          # TLC002: heavy import at top
 import psycopg2                              # TLC001: DB usage at top
 import requests                              # TLC003: HTTP at top
 
-from airflow import DAG
-from airflow.operators.python import PythonOperator
+from airflow.sdk import DAG
+from airflow.providers.standard.operators.python import PythonOperator
 from datetime import datetime
 
 # Top-level DB call — runs on every scheduler parse

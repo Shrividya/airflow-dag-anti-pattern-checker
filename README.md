@@ -4,12 +4,14 @@
 reliability, and maintainability issues before they reach production.**
 
 No Airflow installation required. Runs in CI/CD pipelines with zero overhead.
+Rules target **Airflow 3**.
 
 ---
 
 ## Quick start
 
 ```bash
+pip install git+https://github.com/Shrividya/airflow-dag-anti-pattern-checker
 
 # Check a single file
 airflow-antipattern check dags/my_dag.py
@@ -27,10 +29,15 @@ airflow-antipattern check dags/ --severity=high
 airflow-antipattern check dags/ --output=json
 ```
 
-## Using Streamlit:
-```
+## Using Streamlit
+
+```bash
+pip install -r requirements.txt
 streamlit run ./streamlit_app.py
 ```
+
+The "Run RUFF check" button runs ruff's `AIR3` rules (Airflow 3 migration checks).
+"Load Airflow 2 DAG" loads `examples/airflow2_dag.py`, which has no anti-patterns but needs migrating, to demo it.
 
 Exit code `0` — no HIGH findings. Exit code `1` — one or more HIGH violations.
 
@@ -49,7 +56,7 @@ Exit code `0` — no HIGH findings. Exit code `1` — one or more HIGH violation
 | HDC002 | Hardcoding | 🔴 HIGH | datetime.now() used as start_date |
 | HDC003 | Hardcoding | 🟢 LOW | Hardcoded absolute file path |
 | DEP001 | Dependencies | 🟡 MEDIUM | No task dependencies defined |
-| DEP002 | Dependencies | 🟡 MEDIUM | catchup not explicitly set |
+| DEP002 | Dependencies | 🟢 LOW | catchup not explicitly set |
 | ATO001 | Atomicity | 🟡 MEDIUM | Large monolithic task callable |
 | ATO002 | Atomicity | 🟢 LOW | Dynamic task loop without TaskGroup |
 
@@ -88,19 +95,6 @@ Options:
 
 ---
 
-## Configuration
-
-Add a `[tool.airflow-antipattern]` section to your `pyproject.toml`:
-
-```toml
-[tool.airflow-antipattern]
-severity = "medium"           # ignore LOW findings
-ignore = ["HDC003", "ATO002"] # suppress specific rules
-exclude_dirs = ["__pycache__", ".venv", "tests"]
-```
-
----
-
 ## CI/CD integration
 
 ### GitHub Actions
@@ -108,7 +102,7 @@ exclude_dirs = ["__pycache__", ".venv", "tests"]
 ```yaml
 - name: Check DAGs for anti-patterns
   run: |
-    pip install airflow-antipattern
+    pip install git+https://github.com/Shrividya/airflow-dag-anti-pattern-checker
     airflow-antipattern check dags/ --severity=high
 ```
 
@@ -139,6 +133,9 @@ Add a `# noqa: <CODE>` comment to suppress a rule for that line:
 conn = psycopg2.connect(os.environ["DB"])  # noqa: TLC001
 ```
 
+Separate several codes with commas (`# noqa: TLC001,HDC001`). A bare `# noqa` suppresses every rule on that line.
+For findings that span several lines, such as an operator call, put the comment on the line the finding reports.
+
 ---
 
 ## Severity levels
@@ -166,4 +163,14 @@ Rule(
     why="Hardcoded environment names break when promoting across envs.",
     fix="Use Variable.get('env') or os.environ['ENV'] instead.",
 )
+```
+
+---
+
+## Development
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
 ```

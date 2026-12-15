@@ -1,13 +1,12 @@
 """Streamlit web app for the Airflow DAG anti-pattern detector."""
 
 import streamlit as st
-import tempfile
 from pathlib import Path
 import sys
 import os
 
 sys.path.insert(0, os.path.dirname(__file__))
-from airflow_antipattern.checker import check_file, SEVERITY_ORDER,run_ruff_check
+from airflow_antipattern.checker import check_source, run_ruff_check
 from airflow_antipattern.rules import RULES
 
 st.set_page_config(
@@ -16,111 +15,9 @@ st.set_page_config(
     layout="wide",
 )
 
-SEV_COLOR = {"high": "#E24B4A", "medium": "#EF9F27", "low": "#639922"}
 SEV_ICON  = {"high": "🔴", "medium": "🟡", "low": "🟢"}
-SEV_BG    = {"high": "#FCEBEB", "medium": "#FAEEDA", "low": "#EAF3DE"}
-SEV_TEXT  = {"high": "#A32D2D", "medium": "#854F0B", "low": "#3B6D11"}
 
-BAD_EXAMPLE = '''\
-from airflow import DAG
-from airflow.operators.python import PythonOperator
-from datetime import datetime
-import pandas as pd
-import psycopg2
-import requests
-
-# top-level DB call — runs on every scheduler parse
-conn = psycopg2.connect("postgresql://admin:sup3rs3cr3t@prod-db:5432/warehouse")
-rows = conn.execute("SELECT count(*) FROM orders").fetchall()
-
-# top-level HTTP call
-config = requests.get("https://api.internal.com/config").json()
-
-
-def huge_etl_pipeline(**context):
-    data = [r for r in rows]
-    df = pd.DataFrame(data)
-    df["total"] = df["amount"] * 1.2
-    df = df[df["total"] > 0]
-    df.to_parquet("/home/airflow/data/output.parquet")
-    conn2 = psycopg2.connect("postgresql://admin:pass123@prod-db:5432/warehouse")
-    conn2.cursor().execute("INSERT INTO results SELECT * FROM staging")
-    conn2.commit()
-    requests.post("https://hooks.slack.com/xxx", json={"text": "done"})
-    a = df.groupby("id").sum()
-    b = df.merge(a, on="id")
-    c = b[b["total"] > 100]
-    d = c.sort_values("total")
-    e = d.head(1000)
-    f2 = e.reset_index()
-    g = f2.rename(columns={"total": "amount_total"})
-    h = g.dropna()
-    ii = h.fillna(0)
-    jj = ii.astype(str)
-
-
-with DAG(
-    "orders_pipeline",
-    start_date=datetime.now(),
-) as dag:
-    process = PythonOperator(
-        task_id="process_orders",
-        python_callable=huge_etl_pipeline,
-    )
-    notify = PythonOperator(
-        task_id="send_notification",
-        python_callable=lambda: print("done"),
-        retries=3,
-    )
-'''
-
-GOOD_EXAMPLE = '''\
-from airflow import DAG
-from airflow.operators.python import PythonOperator
-from airflow.models import Variable
-from datetime import datetime, timedelta
-
-default_args = {
-    "retries": 3,
-    "retry_delay": timedelta(minutes=5),
-    "retry_exponential_backoff": True,
-}
-
-
-def extract(**context):
-    import pandas as pd
-    from airflow.providers.postgres.hooks.postgres import PostgresHook
-    hook = PostgresHook(postgres_conn_id="warehouse_conn")
-    df = hook.get_pandas_df("SELECT * FROM orders")
-    df.to_parquet(Variable.get("staging_path") + "/orders.parquet")
-
-
-def transform(**context):
-    import pandas as pd
-    path = Variable.get("staging_path")
-    df = pd.read_parquet(path + "/orders.parquet")
-    df["total"] = df["amount"] * 1.2
-    df.to_parquet(path + "/orders_clean.parquet")
-
-
-def load(**context):
-    from airflow.providers.postgres.hooks.postgres import PostgresHook
-    hook = PostgresHook(postgres_conn_id="warehouse_conn")
-    hook.run("INSERT INTO results SELECT * FROM staging")
-
-
-with DAG(
-    "orders_pipeline_clean",
-    start_date=datetime(2024, 1, 1),
-    schedule_interval="@daily",
-    catchup=False,
-    default_args=default_args,
-) as dag:
-    t1 = PythonOperator(task_id="extract", python_callable=extract)
-    t2 = PythonOperator(task_id="transform", python_callable=transform)
-    t3 = PythonOperator(task_id="load", python_callable=load)
-    t1 >> t2 >> t3
-'''
+EXAMPLES_DIR = Path(__file__).parent / "examples"
 
 st.title("🔍 Airflow DAG anti-pattern detector")
 st.caption(
@@ -159,13 +56,14 @@ with st.sidebar:
 col_input, col_results = st.columns([1, 1], gap="medium")
 
 with col_input:
-    ex_col1, ex_col2, _ = st.columns([1, 1, 2])
-    with ex_col1:
-        if st.button("Load bad DAG", use_container_width=True):
-            st.session_state["dag_code"] = BAD_EXAMPLE
-    with ex_col2:
-        if st.button("Load clean DAG", use_container_width=True):
-            st.session_state["dag_code"] = GOOD_EXAMPLE
+    examples = {
+        "Load bad DAG": "bad_dag.py",
+        "Load clean DAG": "good_dag.py",
+        "Load Airflow 2 DAG": "airflow2_dag.py",
+    }
+    for col, (label, filename) in zip(st.columns([1, 1, 1, 1]), examples.items()):
+        if col.button(label, use_container_width=True):
+            st.session_state["dag_code"] = (EXAMPLES_DIR / filename).read_text(encoding="utf-8")
 
     code = st.text_area(
         "DAG code",
@@ -180,6 +78,11 @@ with col_input:
         analyze = st.button("Analyze DAG", use_container_width=True)
     with btn_col2:
         run_ruff = st.button("Run RUFF check", use_container_width=True)
+        st.caption(
+            "Airflow 3 migration checks (AIR3). Include your `from airflow ...` "
+            "imports, because ruff only flags names it can trace back to Airflow. "
+            "Try it with \"Load Airflow 2 DAG\"."
+        )
     with btn_col3:
         clear = st.button("Reset", use_container_width=True)
 
@@ -196,22 +99,16 @@ if clear:
 
 if analyze and code.strip():
     st.session_state["ruff_check"] = []
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
-        f.write(code)
-        tmp_path = Path(f.name)
-    findings = check_file(tmp_path, ignore=None, select=None, min_severity=min_sev)
-    tmp_path.unlink()
-    st.session_state["findings"] = [f for f in findings if f.rule.category in selected_cats]
+    selected_codes = [r.code for r in RULES if r.category in selected_cats]
+    st.session_state["findings"] = (
+        check_source(code, select=selected_codes, min_severity=min_sev) if selected_codes else []
+    )
 elif analyze and not code.strip():
     st.warning("Paste some DAG code first.")
 
 if run_ruff and code.strip():
     st.session_state["findings"] = None
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
-        f.write(code)
-        tmp_ruff_path = Path(f.name)
-    st.session_state["ruff_check"] = run_ruff_check(str(tmp_ruff_path))
-    tmp_ruff_path.unlink()
+    st.session_state["ruff_check"] = run_ruff_check(code)
 elif run_ruff and not code.strip():
     st.warning("Paste some DAG code first.")
 

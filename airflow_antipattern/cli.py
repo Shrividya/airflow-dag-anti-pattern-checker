@@ -7,10 +7,9 @@ from typing import Optional
 import click
 
 from . import __version__
-from .checker import check_path, Finding, SEVERITY_ORDER
+from .checker import check_path, Finding
 
 
-# ── ANSI colours (no external dep needed) ────────────────────────────────────
 def _c(text: str, code: str) -> str:
     """Wrap text in an ANSI colour code (auto-stripped when not a tty)."""
     if not sys.stdout.isatty():
@@ -65,7 +64,7 @@ def _print_findings(
                 click.echo()
 
 
-def _print_summary(results: dict) -> tuple[int, int, int]:
+def _print_summary(results: dict) -> None:
     all_findings: list[Finding] = [f for findings in results.values() for f in findings]
     high   = sum(1 for f in all_findings if f.severity == "high")
     medium = sum(1 for f in all_findings if f.severity == "medium")
@@ -81,7 +80,6 @@ def _print_summary(results: dict) -> tuple[int, int, int]:
         f"{YELLOW(f'◐ {medium} medium')}  "
         f"{GREEN(f'○ {low} low')}"
     )
-    return high, medium, low
 
 
 # ── CLI definition ────────────────────────────────────────────────────────────
@@ -154,21 +152,16 @@ def check_cmd(
         exclude_dirs=exclude_list,
     )
 
-    if not results:
-        click.echo(GREEN("\nNo anti-patterns detected. Clean DAGs!"))
-        sys.exit(0)
-
     if output == "json":
         _print_json(results)
+    elif not results:
+        click.echo(GREEN("\nNo anti-patterns detected. Clean DAGs!"))
     else:
         _print_findings(results, show_fix=show_fix, show_why=show_why)
-        high, medium, low = _print_summary(results)
+        _print_summary(results)
 
-    # Exit 1 if any HIGH findings, 0 otherwise (useful for CI)
-    total_high = sum(
-        1 for findings in results.values() for f in findings if f.severity == "high"
-    )
-    sys.exit(1 if total_high > 0 else 0)
+    has_high = any(f.severity == "high" for findings in results.values() for f in findings)
+    sys.exit(1 if has_high else 0)
 
 
 @cli.command("rules")

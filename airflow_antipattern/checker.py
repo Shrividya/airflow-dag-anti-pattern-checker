@@ -1,48 +1,18 @@
+import io
 import logging
-import re as _re
+import re
 import subprocess
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
 from .rules import RULES, Rule
 
 _log = logging.getLogger(__name__)
 
-_TASK_FN_RE = _re.compile(r"^def \w+\s*\([^)]*\*\*context[^)]*\)\s*:", _re.MULTILINE)
+_NOQA_RE = re.compile(r"#\s*noqa\b(?::\s*(?P<codes>[\w\s,]+))?", re.IGNORECASE)
 
-
-def _find_large_task_functions(lines: list[str], threshold: int = 30) -> list[int]:
-    """
-    Return the starting line numbers of task callables (**context functions)
-    whose body is at least `threshold` non-blank lines long.
-
-    Think of it like measuring each recipe individually — we don't add up
-    all the recipes in a cookbook to decide if one is too long.
-    """
-    hits: list[int] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if _TASK_FN_RE.match(line):
-            fn_start = i + 1  # 1-indexed
-            # Measure the indented body
-            indent = len(line) - len(line.lstrip())
-            body_lines = 0
-            j = i + 1
-            while j < len(lines):
-                body = lines[j]
-                if body.strip() == "":
-                    j += 1
-                    continue
-                body_indent = len(body) - len(body.lstrip())
-                if body_indent <= indent and body.strip():
-                    break  # back to same or lower indent — function ended
-                body_lines += 1
-                j += 1
-            if body_lines >= threshold:
-                hits.append(fn_start)
-        i += 1
-    return hits
 
 @dataclass
 class Finding:
@@ -61,24 +31,56 @@ class Finding:
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
-def check_file(
-    filepath: Path,
+
+def _strip_comments(source: str) -> str:
+    """Remove comments so they can't trigger or suppress rules. Line numbers are preserved."""
+    if "#" not in source:
+        return source
+    try:
+        comments = [
+            tok.start
+            for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+            if tok.type == tokenize.COMMENT
+        ]
+    except (tokenize.TokenError, SyntaxError):
+        return source  # unparseable (e.g. half-pasted code): best effort on raw text
+    lines = source.split("\n")
+    for row, col in comments:
+        lines[row - 1] = lines[row - 1][:col].rstrip()
+    return "\n".join(lines)
+
+
+def _is_suppressed(line: str, code: str) -> bool:
+    """True if the line carries a bare `# noqa` or a `# noqa: ...` listing this code."""
+    m = _NOQA_RE.search(line)
+    if not m:
+        return False
+    codes = m.group("codes")
+    return not codes or code in {c.strip().upper() for c in codes.split(",")}
+
+
+def check_source(
+    source: str,
+    filepath: Path = Path("<input>"),
     select: Optional[list[str]] = None,
     ignore: Optional[list[str]] = None,
     min_severity: Optional[str] = None,
 ) -> list[Finding]:
     """
-    Analyse a single DAG file and return all findings.
+    Analyse DAG source code and return all findings.
 
     Parameters
     ----------
-    filepath    : path to the .py file
+    source      : the Python source of the DAG file
+    filepath    : path reported in findings
     select      : only run these rule codes (e.g. ["TLC001", "RET001"])
     ignore      : skip these rule codes
     min_severity: "high" | "medium" | "low" — skip findings below this level
     """
-    source = filepath.read_text(encoding="utf-8", errors="replace")
-    lines = source.splitlines()
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
+    raw_lines = source.split("\n")
+    code = _strip_comments(source)
+    lines = code.split("\n")
 
     findings: list[Finding] = []
 
@@ -87,38 +89,43 @@ def check_file(
             continue
         if ignore and rule.code in ignore:
             continue
-        if min_severity:
-            if SEVERITY_ORDER.get(rule.severity, 99) > SEVERITY_ORDER.get(min_severity, 99):
-                continue
-
-        if rule.code == "ATO001":
-            matched_lines = _find_large_task_functions(lines, threshold=30)
-            if matched_lines:
-                findings.append(Finding(rule=rule, filepath=filepath, line_numbers=matched_lines))
+        if min_severity and SEVERITY_ORDER.get(rule.severity, 99) > SEVERITY_ORDER.get(min_severity, 99):
+            continue
+        if rule.neg_pattern and rule.neg_pattern.search(code):
             continue
 
-        if rule.neg_pattern and rule.neg_pattern.search(source):
-            continue
+        if rule.matcher:
+            matched = rule.matcher(rule.pattern, lines)
+        elif rule.multiline:
+            matched = sorted({code.count("\n", 0, m.start()) + 1 for m in rule.pattern.finditer(code)})
+        else:
+            matched = [i for i, line in enumerate(lines, start=1) if rule.pattern.search(line)]
 
-        matched_lines: list[int] = []
-        for i, line in enumerate(lines, start=1):
-            if rule.pattern.search(line):
-                matched_lines.append(i)
-
-        if not matched_lines:
-            continue
-
-        findings.append(Finding(rule=rule, filepath=filepath, line_numbers=matched_lines))
+        matched = [n for n in matched if not _is_suppressed(raw_lines[n - 1], rule.code)]
+        if matched:
+            findings.append(Finding(rule=rule, filepath=filepath, line_numbers=matched))
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), f.code))
     return findings
 
 
-def run_ruff_check(path: str) -> list[str]:
-    """Run 'ruff check --select AIR3' on *path* and return output lines."""
+def check_file(
+    filepath: Path,
+    select: Optional[list[str]] = None,
+    ignore: Optional[list[str]] = None,
+    min_severity: Optional[str] = None,
+) -> list[Finding]:
+    """Analyse a single DAG file and return all findings."""
+    source = filepath.read_text(encoding="utf-8", errors="replace")
+    return check_source(source, filepath, select, ignore, min_severity)
+
+
+def run_ruff_check(source: str, filename: str = "dag.py") -> list[str]:
+    """Run 'ruff check --select AIR3' on *source* via stdin and return output lines."""
     try:
         result = subprocess.run(
-            ["ruff", "check", path, "--select", "AIR3"],
+            ["ruff", "check", "--select", "AIR3", "--stdin-filename", filename, "-"],
+            input=source,
             capture_output=True,
             text=True,
         )
@@ -127,9 +134,10 @@ def run_ruff_check(path: str) -> list[str]:
         return ["ruff not found — install with: pip install ruff"]
 
     if result.returncode != 0:
-        _log.warning("ruff found issues in %s", path)
+        _log.warning("ruff found issues in %s", filename)
         return result.stdout.splitlines()
     return ["No issues found!"]
+
 
 def check_path(
     path: Path,
@@ -153,7 +161,6 @@ def check_path(
         return results
 
     for py_file in sorted(path.rglob("*.py")):
-        # Skip excluded directories
         if any(excl in py_file.parts for excl in exclude_dirs):
             continue
         findings = check_file(py_file, select, ignore, min_severity)
