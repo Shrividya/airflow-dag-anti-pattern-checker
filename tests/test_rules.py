@@ -1,11 +1,12 @@
 import json
-import shutil
+import sys
 from pathlib import Path
 from textwrap import dedent
 
 import pytest
 from click.testing import CliRunner
 
+from airflow_antipattern import checker
 from airflow_antipattern.checker import check_file, check_source, run_ruff_check
 from airflow_antipattern.cli import cli
 
@@ -295,24 +296,35 @@ def test_cli_exits_1_on_high_findings():
 
 # ── Ruff (AIR3) ───────────────────────────────────────────────────────────
 
-needs_ruff = pytest.mark.skipif(shutil.which("ruff") is None, reason="ruff not installed")
+needs_ruff = pytest.mark.skipif(checker._find_ruff() is None, reason="ruff not installed")
 
 
 @needs_ruff
 def test_ruff_reads_source_from_stdin():
     src = 'from airflow import DAG\nwith DAG("d", schedule_interval="@daily") as dag:\n    pass\n'
-    out = run_ruff_check(src)
-    assert any("AIR301" in line for line in out)
-    assert any("dag.py:2" in line for line in out)
+    issues = {i.code: i for i in run_ruff_check(src)}
+    assert issues["AIR301"].line == 2
+    assert "schedule" in issues["AIR301"].fix
 
 
 @needs_ruff
 def test_ruff_clean_source():
-    assert run_ruff_check((EXAMPLES / "good_dag.py").read_text()) == ["No issues found!"]
+    assert run_ruff_check((EXAMPLES / "good_dag.py").read_text()) == []
 
 
 @needs_ruff
 def test_ruff_flags_airflow2_example():
-    out = "\n".join(run_ruff_check((EXAMPLES / "airflow2_dag.py").read_text()))
-    for code in ("AIR301", "AIR302", "AIR311", "AIR312"):
-        assert code in out
+    codes = {i.code for i in run_ruff_check((EXAMPLES / "airflow2_dag.py").read_text())}
+    assert codes == {"AIR301", "AIR302", "AIR311", "AIR312"}
+
+
+def test_ruff_missing_raises(monkeypatch):
+    monkeypatch.setattr(checker, "_find_ruff", lambda: None)
+    with pytest.raises(RuntimeError, match="ruff not found"):
+        run_ruff_check("x = 1\n")
+
+
+@pytest.mark.skipif(not (Path(sys.executable).parent / "ruff").exists(), reason="ruff not in this venv")
+def test_ruff_found_beside_interpreter_without_path(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    assert run_ruff_check((EXAMPLES / "good_dag.py").read_text()) == []

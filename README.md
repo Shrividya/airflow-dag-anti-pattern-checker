@@ -36,8 +36,11 @@ pip install -r requirements.txt
 streamlit run ./streamlit_app.py
 ```
 
-The "Run RUFF check" button runs ruff's `AIR3` rules (Airflow 3 migration checks).
-"Load Airflow 2 DAG" loads `examples/airflow2_dag.py`, which has no anti-patterns but needs migrating, to demo it.
+Paste a DAG, upload a `.py` file or pick an example, then click **Check DAG**. Results come in two tabs:
+- **Anti-patterns**: this tool's rules. The sidebar filters (severity, category, why/fix) apply instantly.
+- **Airflow 3 migration**: ruff's `AIR3` rules. Try the "Airflow 2 DAG" example (`examples/airflow2_dag.py`).
+
+Each finding shows the flagged lines. **Download report** saves both tabs as Markdown.
 
 Exit code `0` — no HIGH findings. Exit code `1` — one or more HIGH violations.
 

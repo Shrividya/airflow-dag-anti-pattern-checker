@@ -1,7 +1,10 @@
 import io
+import json
 import logging
 import re
+import shutil
 import subprocess
+import sys
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
@@ -120,23 +123,52 @@ def check_file(
     return check_source(source, filepath, select, ignore, min_severity)
 
 
-def run_ruff_check(source: str, filename: str = "dag.py") -> list[str]:
-    """Run 'ruff check --select AIR3' on *source* via stdin and return output lines."""
-    try:
-        result = subprocess.run(
-            ["ruff", "check", "--select", "AIR3", "--stdin-filename", filename, "-"],
-            input=source,
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError:
-        _log.warning("ruff not found — install with: pip install ruff")
-        return ["ruff not found — install with: pip install ruff"]
+@dataclass
+class RuffIssue:
+    code: str
+    message: str
+    line: int
+    fix: Optional[str] = None
+    url: Optional[str] = None
 
-    if result.returncode != 0:
-        _log.warning("ruff found issues in %s", filename)
-        return result.stdout.splitlines()
-    return ["No issues found!"]
+
+def _find_ruff() -> Optional[str]:
+    """ruff on PATH, else the one installed next to this interpreter (an unactivated venv)."""
+    found = shutil.which("ruff")
+    if found:
+        return found
+    beside = Path(sys.executable).parent / ("ruff.exe" if sys.platform == "win32" else "ruff")
+    return str(beside) if beside.exists() else None
+
+
+def run_ruff_check(source: str, filename: str = "dag.py") -> list[RuffIssue]:
+    """Run 'ruff check --select AIR3' on *source* via stdin and return its issues.
+
+    Raises RuntimeError if ruff is not installed or fails to run.
+    """
+    ruff = _find_ruff()
+    if ruff is None:
+        raise RuntimeError("ruff not found. Install it with: pip install ruff")
+    result = subprocess.run(
+        [ruff, "check", "--select", "AIR3", "--output-format", "json",
+         "--stdin-filename", filename, "-"],
+        input=source,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode not in (0, 1):  # 1 means "issues found"
+        raise RuntimeError(f"ruff failed: {result.stderr.strip()}")
+
+    return [
+        RuffIssue(
+            code=item["code"],
+            message=item["message"],
+            line=item["location"]["row"],
+            fix=(item.get("fix") or {}).get("message"),
+            url=item.get("url"),
+        )
+        for item in json.loads(result.stdout or "[]")
+    ]
 
 
 def check_path(
